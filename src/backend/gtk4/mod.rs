@@ -365,7 +365,8 @@ fn build_overlay(app: &gtk4::Application, state: Rc<RefCell<GtkState>>) -> Resul
 
     window.set_default_size(width as i32, height as i32);
     window.set_deletable(true);
-    window.maximize();
+    window.fullscreen();
+    window.fullscreen_on_monitor(&monitor);
 
     state.borrow_mut().window = window.downgrade();
 
@@ -400,8 +401,11 @@ fn build_overlay(app: &gtk4::Application, state: Rc<RefCell<GtkState>>) -> Resul
 
     register_input_handlers(&window, &drawing_area, state.clone());
 
-    window.connect_map(|win| {
-        debug!("GTK window mapped; ensuring transparent surface hint is preserved");
+    let monitor_for_map = monitor.clone();
+    window.connect_map(move |win| {
+        debug!("GTK window mapped; enforcing fullscreen and clearing opaque region");
+        win.fullscreen_on_monitor(&monitor_for_map);
+        win.fullscreen();
         if let Some(surface) = win.surface() {
             surface.set_opaque_region(None);
         }
