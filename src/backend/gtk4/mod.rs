@@ -352,14 +352,10 @@ fn build_overlay(app: &gtk4::Application, state: Rc<RefCell<GtkState>>) -> Resul
             warn!("Display reports no RGBA support; transparent mode may not be available");
         }
 
-        match win.surface() {
-            Some(surface) => {
-                debug!("GTK surface realised; clearing opaque region for transparency");
-                surface.set_opaque_region(None);
-            }
-            None => {
-                warn!("GTK window realised without GDK surface; transparency may fail");
-            }
+        if clear_surface_opaque_region(win) {
+            debug!("GTK surface realised; clearing opaque region for transparency");
+        } else {
+            warn!("GTK window realised without GDK surface; transparency may fail");
         }
     });
 
@@ -406,8 +402,10 @@ fn build_overlay(app: &gtk4::Application, state: Rc<RefCell<GtkState>>) -> Resul
         debug!("GTK window mapped; enforcing fullscreen and clearing opaque region");
         win.fullscreen_on_monitor(&monitor_for_map);
         win.fullscreen();
-        if let Some(surface) = win.surface() {
-            surface.set_opaque_region(None);
+        if clear_surface_opaque_region(win) {
+            debug!("GTK surface opaque region cleared after map");
+        } else {
+            warn!("GTK window mapped without GDK surface; transparency may fail");
         }
         win.present();
     });
@@ -482,6 +480,15 @@ fn apply_transparent_css(window: &gtk4::ApplicationWindow) {
         &css_provider,
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+}
+
+fn clear_surface_opaque_region(window: &gtk4::ApplicationWindow) -> bool {
+    if let Some(surface) = window.surface() {
+        surface.set_opaque_region(None);
+        true
+    } else {
+        false
+    }
 }
 
 fn hide_overlay_window(state: &mut GtkState) {
@@ -864,6 +871,11 @@ fn render_canvas(
 
     let width_u32 = width.max(1) as u32;
     let height_u32 = height.max(1) as u32;
+
+    if let Some(window) = state.window.upgrade() {
+        // GNOME can re-impose an opaque region when toggling fullscreen; clear it proactively.
+        let _ = clear_surface_opaque_region(&window);
+    }
 
     let raw_ptr = ctx.to_raw_none() as *mut cairo::ffi::cairo_t;
     let cairo_ctx = unsafe { cairo::Context::from_raw_none(raw_ptr) };
