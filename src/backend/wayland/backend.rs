@@ -146,7 +146,13 @@ impl WlrLayerShellBackend {
         };
 
         // Initialize input state with config defaults (applies initial mode if provided)
-        let input_state = common::build_input_state(&config, self.initial_mode.clone())?;
+        let mut input_state = common::build_input_state(&config, self.initial_mode.clone())?;
+
+        // Apply new tuning knobs from master
+        input_state.set_hit_test_tolerance(config.drawing.hit_test_tolerance);
+        input_state.set_hit_test_threshold(config.drawing.hit_test_linear_threshold);
+        input_state.set_undo_stack_limit(config.drawing.undo_stack_limit);
+        input_state.set_context_menu_enabled(config.ui.context_menu.enabled);
 
         // Create capture manager with runtime handle
         let capture_manager = CaptureManager::new(self.tokio_runtime.handle());

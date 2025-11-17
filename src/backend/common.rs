@@ -71,5 +71,11 @@ pub fn build_input_state(config: &Config, initial_mode: Option<String>) -> Resul
         warn!("Board modes disabled in config, ignoring requested initial mode");
     }
 
+    // Apply additional tunables from config
+    input_state.set_hit_test_tolerance(config.drawing.hit_test_tolerance);
+    input_state.set_hit_test_threshold(config.drawing.hit_test_linear_threshold);
+    input_state.set_undo_stack_limit(config.drawing.undo_stack_limit);
+    input_state.set_context_menu_enabled(config.ui.context_menu.enabled);
+
     Ok(input_state)
 }
