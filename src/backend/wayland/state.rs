@@ -184,17 +184,18 @@ impl WaylandState {
 
         let Some(wl_surface) = self.surface.wl_surface().cloned() else { return; };
 
-        let seat_and_serial = self
-            .current_seat
-            .as_ref()
-            .cloned()
-            .zip(self.last_activation_serial);
-
-        activation.request_token::<Self>(qh, RequestData {
-            app_id: Some("com.devmobasa.wayscriber".to_string()),
-            seat_and_serial,
-            surface: Some(wl_surface),
-        });
+        if let Some(seat_serial) =
+            self.current_seat.as_ref().cloned().zip(self.last_activation_serial)
+        {
+            activation.request_token::<Self>(qh, RequestData {
+                app_id: Some("com.devmobasa.wayscriber".to_string()),
+                seat_and_serial: Some(seat_serial),
+                surface: Some(wl_surface),
+            });
+        } else {
+            // Defer until we have a keyboard enter serial.
+            self.pending_activation_token = Some(String::new()); // marker
+        }
     }
 
     fn activate_xdg_window_if_possible(&mut self) {
@@ -216,6 +217,14 @@ impl WaylandState {
 
         activation.activate::<WaylandState>(&wl_surface, token);
         self.pending_activation_token = None;
+    }
+
+    pub(super) fn maybe_retry_activation(&mut self, qh: &QueueHandle<Self>) {
+        if self.pending_activation_token.is_some() && self.last_activation_serial.is_some() {
+            // Drop the placeholder and re-request with the new serial.
+            self.pending_activation_token = None;
+            self.request_xdg_activation(qh);
+        }
     }
 
     pub(super) fn output_identity_for(&self, output: &wl_output::WlOutput) -> Option<String> {

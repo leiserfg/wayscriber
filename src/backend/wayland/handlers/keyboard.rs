@@ -26,6 +26,7 @@ impl KeyboardHandler for WaylandState {
         debug!("Keyboard focus entered");
         self.has_keyboard_focus = true;
         self.last_activation_serial = Some(serial);
+        self.maybe_retry_activation(_qh);
     }
 
     fn leave(

@@ -215,8 +215,13 @@ impl WaylandBackend {
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(config.ui.xdg_fullscreen);
         let desktop_env = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        if xdg_fullscreen && desktop_env.to_uppercase().contains("GNOME") {
-            warn!("GNOME fullscreen xdg fallback is opaque; falling back to maximized. Set WAYSCRIBER_XDG_FULLSCREEN=1 only if your compositor supports transparent fullscreen xdg windows.");
+        let force_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN_FORCE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if xdg_fullscreen && desktop_env.to_uppercase().contains("GNOME") && !force_fullscreen {
+            warn!(
+                "GNOME fullscreen xdg fallback is opaque; falling back to maximized. Set WAYSCRIBER_XDG_FULLSCREEN_FORCE=1 to force fullscreen anyway."
+            );
             xdg_fullscreen = false;
         }
 
