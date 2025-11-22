@@ -195,6 +195,10 @@ impl WaylandBackend {
                 output
             );
         }
+        let xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
+            .ok()
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(config.ui.xdg_fullscreen);
 
         // Create font descriptor from config
         let font_descriptor = crate::draw::FontDescriptor::new(
@@ -288,6 +292,7 @@ impl WaylandBackend {
             simulate_transparency,
             fallback_backdrop,
             preferred_output_identity,
+            xdg_fullscreen,
         );
 
         // Gracefully exit the overlay when external signals request termination
@@ -345,16 +350,20 @@ impl WaylandBackend {
             state.surface.set_layer_surface(layer_surface);
             info!("Layer shell surface created");
         } else if let Some(xdg_shell) = state.xdg_shell.as_ref() {
-            info!("Layer shell missing; creating maximized xdg-shell window");
+            info!("Layer shell missing; creating xdg-shell window");
             let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
             window.set_title("wayscriber overlay");
             window.set_app_id("com.devmobasa.wayscriber");
-            if let Some(output) = state.preferred_fullscreen_output() {
-                info!("Requesting fullscreen on preferred output");
-                window.set_fullscreen(Some(&output));
+            if state.xdg_fullscreen {
+                if let Some(output) = state.preferred_fullscreen_output() {
+                    info!("Requesting fullscreen on preferred output");
+                    window.set_fullscreen(Some(&output));
+                } else {
+                    info!("Preferred output unknown; requesting compositor-chosen fullscreen");
+                    window.set_fullscreen(None);
+                }
             } else {
-                info!("Preferred output unknown; requesting compositor-chosen fullscreen");
-                window.set_fullscreen(None);
+                window.set_maximized();
             }
             window.commit();
             state.surface.set_xdg_window(window);

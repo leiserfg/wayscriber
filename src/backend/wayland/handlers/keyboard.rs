@@ -8,7 +8,7 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_surface},
 };
 
-use crate::input::Key;
+use crate::{input::Key, notification};
 
 use super::super::state::WaylandState;
 
@@ -19,12 +19,13 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _surface: &wl_surface::WlSurface,
-        _serial: u32,
+        serial: u32,
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
         debug!("Keyboard focus entered");
         self.has_keyboard_focus = true;
+        self.last_activation_serial = Some(serial);
     }
 
     fn leave(
@@ -39,6 +40,12 @@ impl KeyboardHandler for WaylandState {
         self.has_keyboard_focus = false;
         if self.surface.is_xdg_window() {
             warn!("Keyboard focus lost in xdg fallback; exiting overlay");
+            notification::send_notification_async(
+                &self.tokio_handle,
+                "Wayscriber lost focus".to_string(),
+                "GNOME could not keep the overlay focused; closing fallback window.".to_string(),
+                Some("dialog-warning".to_string()),
+            );
             self.input_state.should_exit = true;
         }
     }

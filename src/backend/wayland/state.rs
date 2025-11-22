@@ -50,6 +50,7 @@ pub(super) struct WaylandState {
     // Configuration
     pub(super) config: Config,
     pub(super) simulate_transparency: bool,
+    pub(super) xdg_fullscreen: bool,
     pub(super) preferred_output_identity: Option<String>,
 
     // Input state
@@ -58,6 +59,8 @@ pub(super) struct WaylandState {
     pub(super) current_mouse_y: i32,
     pub(super) has_keyboard_focus: bool,
     pub(super) has_pointer_focus: bool,
+    pub(super) current_seat: Option<wayland_client::protocol::wl_seat::WlSeat>,
+    pub(super) last_activation_serial: Option<u32>,
 
     // Capture manager
     pub(super) capture: CaptureState,
@@ -91,6 +94,7 @@ impl WaylandState {
         simulate_transparency: bool,
         initial_backdrop: Option<cairo::ImageSurface>,
         preferred_output_identity: Option<String>,
+        xdg_fullscreen: bool,
     ) -> Self {
         let mut surface = SurfaceState::new();
         if let Some(backdrop) = initial_backdrop {
@@ -109,12 +113,15 @@ impl WaylandState {
             surface,
             config,
             simulate_transparency,
+            xdg_fullscreen,
             preferred_output_identity,
             input_state,
             current_mouse_x: 0,
             current_mouse_y: 0,
             has_keyboard_focus: false,
             has_pointer_focus: false,
+            current_seat: None,
+            last_activation_serial: None,
             capture: CaptureState::new(capture_manager),
             session: SessionState::new(session_options),
             tokio_handle,
@@ -159,18 +166,19 @@ impl WaylandState {
             return;
         };
 
-        let Some(wl_surface) = self.surface.wl_surface().cloned() else {
-            return;
-        };
+        let Some(wl_surface) = self.surface.wl_surface().cloned() else { return; };
 
-        activation.request_token::<Self>(
-            qh,
-            RequestData {
-                app_id: Some("com.devmobasa.wayscriber".to_string()),
-                seat_and_serial: None,
-                surface: Some(wl_surface),
-            },
-        );
+        let seat_and_serial = self
+            .current_seat
+            .as_ref()
+            .cloned()
+            .zip(self.last_activation_serial);
+
+        activation.request_token::<Self>(qh, RequestData {
+            app_id: Some("com.devmobasa.wayscriber".to_string()),
+            seat_and_serial,
+            surface: Some(wl_surface),
+        });
     }
 
     fn activate_xdg_window_if_possible(&mut self) {
