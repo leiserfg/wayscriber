@@ -16,7 +16,7 @@ impl WindowHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _window: &Window,
+        window: &Window,
         configure: WindowConfigure,
         _serial: u32,
     ) {
@@ -53,6 +53,14 @@ impl WindowHandler for WaylandState {
             .1
             .map(|h| h.get())
             .unwrap_or(fallback_dimensions.1);
+
+        if !configure.is_fullscreen() {
+            if let Some(output) = self.preferred_fullscreen_output() {
+                window.set_fullscreen(Some(&output));
+            } else {
+                window.set_fullscreen(None);
+            }
+        }
 
         if self.surface.update_dimensions(width, height) {
             info!("xdg window configured: {}x{}", width, height);

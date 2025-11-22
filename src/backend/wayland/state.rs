@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use log::debug;
 use smithay_client_toolkit::{
+    activation::{ActivationHandler, ActivationState, RequestData},
     compositor::CompositorState,
     output::OutputState,
     registry::RegistryState,
@@ -38,6 +39,7 @@ pub(super) struct WaylandState {
     pub(super) compositor_state: CompositorState,
     pub(super) layer_shell: Option<LayerShell>,
     pub(super) xdg_shell: Option<XdgShell>,
+    pub(super) activation: Option<ActivationState>,
     pub(super) shm: Shm,
     pub(super) output_state: OutputState,
     pub(super) seat_state: SeatState,
@@ -48,11 +50,14 @@ pub(super) struct WaylandState {
     // Configuration
     pub(super) config: Config,
     pub(super) simulate_transparency: bool,
+    pub(super) preferred_output_identity: Option<String>,
 
     // Input state
     pub(super) input_state: InputState,
     pub(super) current_mouse_x: i32,
     pub(super) current_mouse_y: i32,
+    pub(super) has_keyboard_focus: bool,
+    pub(super) has_pointer_focus: bool,
 
     // Capture manager
     pub(super) capture: CaptureState,
@@ -62,6 +67,9 @@ pub(super) struct WaylandState {
 
     // Tokio runtime handle for async operations
     pub(super) tokio_handle: tokio::runtime::Handle,
+
+    // Activation token for xdg-shell fallback
+    pending_activation_token: Option<String>,
 }
 
 impl WaylandState {
@@ -71,6 +79,7 @@ impl WaylandState {
         compositor_state: CompositorState,
         layer_shell: Option<LayerShell>,
         xdg_shell: Option<XdgShell>,
+        activation: Option<ActivationState>,
         shm: Shm,
         output_state: OutputState,
         seat_state: SeatState,
@@ -81,6 +90,7 @@ impl WaylandState {
         tokio_handle: tokio::runtime::Handle,
         simulate_transparency: bool,
         initial_backdrop: Option<cairo::ImageSurface>,
+        preferred_output_identity: Option<String>,
     ) -> Self {
         let mut surface = SurfaceState::new();
         if let Some(backdrop) = initial_backdrop {
@@ -92,18 +102,23 @@ impl WaylandState {
             compositor_state,
             layer_shell,
             xdg_shell,
+            activation,
             shm,
             output_state,
             seat_state,
             surface,
             config,
             simulate_transparency,
+            preferred_output_identity,
             input_state,
             current_mouse_x: 0,
             current_mouse_y: 0,
+            has_keyboard_focus: false,
+            has_pointer_focus: false,
             capture: CaptureState::new(capture_manager),
             session: SessionState::new(session_options),
             tokio_handle,
+            pending_activation_token: None,
         }
     }
 
@@ -113,6 +128,70 @@ impl WaylandState {
 
     pub(super) fn session_options_mut(&mut self) -> Option<&mut SessionOptions> {
         self.session.options_mut()
+    }
+
+    pub(super) fn preferred_fullscreen_output(&self) -> Option<wl_output::WlOutput> {
+        if let Some(ref preferred) = self.preferred_output_identity {
+            if let Some(output) = self
+                .output_state
+                .outputs()
+                .find(|output| {
+                    self.output_identity_for(output)
+                        .map(|id| id.eq_ignore_ascii_case(preferred))
+                        .unwrap_or(false)
+                })
+            {
+                return Some(output);
+            }
+        }
+
+        self.surface
+            .current_output()
+            .or_else(|| self.output_state.outputs().next())
+    }
+
+    pub(super) fn request_xdg_activation(&mut self, qh: &QueueHandle<Self>) {
+        if !self.surface.is_xdg_window() {
+            return;
+        }
+
+        let Some(activation) = self.activation.as_ref() else {
+            return;
+        };
+
+        let Some(wl_surface) = self.surface.wl_surface().cloned() else {
+            return;
+        };
+
+        activation.request_token::<Self>(
+            qh,
+            RequestData {
+                app_id: Some("com.devmobasa.wayscriber".to_string()),
+                seat_and_serial: None,
+                surface: Some(wl_surface),
+            },
+        );
+    }
+
+    fn activate_xdg_window_if_possible(&mut self) {
+        if !self.surface.is_xdg_window() {
+            return;
+        }
+
+        let Some(token) = self.pending_activation_token.clone() else {
+            return;
+        };
+
+        let Some(activation) = self.activation.as_ref() else {
+            return;
+        };
+
+        let Some(wl_surface) = self.surface.wl_surface().cloned() else {
+            return;
+        };
+
+        activation.activate::<WaylandState>(&wl_surface, token);
+        self.pending_activation_token = None;
     }
 
     pub(super) fn output_identity_for(&self, output: &wl_output::WlOutput) -> Option<String> {
@@ -509,6 +588,15 @@ fn render_backdrop(
         .context("Failed to restore Cairo state after backdrop")?;
 
     Ok(())
+}
+
+impl ActivationHandler for WaylandState {
+    type RequestData = RequestData;
+
+    fn new_token(&mut self, token: String, _data: &Self::RequestData) {
+        self.pending_activation_token = Some(token);
+        self.activate_xdg_window_if_possible();
+    }
 }
 
 #[cfg(test)]

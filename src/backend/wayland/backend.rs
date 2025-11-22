@@ -8,6 +8,7 @@ use signal_hook::{
     iterator::Signals,
 };
 use smithay_client_toolkit::{
+    activation::ActivationState,
     compositor::CompositorState,
     output::OutputState,
     registry::RegistryState,
@@ -109,6 +110,17 @@ impl WaylandBackend {
             }
         };
 
+        let activation = match ActivationState::bind(&globals, &qh) {
+            Ok(state) => {
+                debug!("Bound xdg-activation");
+                Some(state)
+            }
+            Err(err) => {
+                debug!("xdg-activation not available: {}", err);
+                None
+            }
+        };
+
         if layer_shell.is_none() && xdg_shell.is_none() {
             return Err(anyhow::anyhow!(
                 "Wayland compositor does not expose layer-shell or xdg-shell protocols"
@@ -173,6 +185,11 @@ impl WaylandBackend {
                 None
             }
         };
+
+        let preferred_output_identity = env::var("WAYSCRIBER_XDG_OUTPUT").ok();
+        if let Some(ref output) = preferred_output_identity {
+            info!("Preferring xdg fullscreen on output '{}'", output);
+        }
 
         // Create font descriptor from config
         let font_descriptor = crate::draw::FontDescriptor::new(
@@ -254,6 +271,7 @@ impl WaylandBackend {
             compositor_state,
             layer_shell,
             xdg_shell,
+            activation,
             shm,
             output_state,
             seat_state,
@@ -264,6 +282,7 @@ impl WaylandBackend {
             tokio_handle,
             simulate_transparency,
             fallback_backdrop,
+            preferred_output_identity,
         );
 
         // Gracefully exit the overlay when external signals request termination
@@ -325,9 +344,16 @@ impl WaylandBackend {
             let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
             window.set_title("wayscriber overlay");
             window.set_app_id("com.devmobasa.wayscriber");
-            window.set_maximized();
+            if let Some(output) = state.preferred_fullscreen_output() {
+                info!("Requesting fullscreen on preferred output");
+                window.set_fullscreen(Some(&output));
+            } else {
+                info!("Preferred output unknown; requesting compositor-chosen fullscreen");
+                window.set_fullscreen(None);
+            }
             window.commit();
             state.surface.set_xdg_window(window);
+            state.request_xdg_activation(&qh);
             info!("xdg-shell window created");
         } else {
             return Err(anyhow::anyhow!(

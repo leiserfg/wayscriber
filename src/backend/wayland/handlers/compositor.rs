@@ -59,6 +59,7 @@ impl CompositorHandler for WaylandState {
         output: &wl_output::WlOutput,
     ) {
         debug!("Surface entered output");
+        self.surface.set_current_output(output.clone());
 
         let identity = self.output_identity_for(output);
 
@@ -117,8 +118,9 @@ impl CompositorHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        output: &wl_output::WlOutput,
     ) {
         debug!("Surface left output");
+        self.surface.clear_output(output);
     }
 }

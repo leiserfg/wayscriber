@@ -23,6 +23,7 @@ mod compositor;
 mod keyboard;
 mod layer;
 mod output;
+mod activation;
 mod pointer;
 mod registry;
 mod seat;
