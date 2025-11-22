@@ -141,6 +141,12 @@ impl WaylandState {
 
     pub(super) fn render(&mut self, qh: &QueueHandle<Self>) -> Result<bool> {
         debug!("=== RENDER START ===");
+        if self.capture.is_overlay_hidden() {
+            debug!("Skipping render while overlay is hidden for capture");
+            self.input_state.needs_redraw = false;
+            return Ok(false);
+        }
+
         // Create pool if needed
         let buffer_count = self.config.performance.buffer_count as usize;
         let width = self.surface.width();
