@@ -1,20 +1,32 @@
-//! Layer-surface management for the Wayland backend.
+//! Surface management for the Wayland backend.
 //!
-//! This module owns the wl_surface/layer surface handle and the shm slot
-//! pool. WaylandState asks SurfaceState for buffers and size information
-//! instead of juggling the raw objects directly.
+//! This module owns the wl_surface plus the active shell role (layer-shell or
+//! xdg-shell window) and the shm slot pool. WaylandState asks SurfaceState for
+//! buffers and size information instead of juggling the raw objects directly.
 
 use anyhow::{Context, Result};
 use log::info;
 use smithay_client_toolkit::{
-    shell::{WaylandSurface, wlr_layer::LayerSurface},
+    shell::{WaylandSurface, wlr_layer::LayerSurface, xdg::window::Window},
     shm::{Shm, slot::SlotPool},
 };
+use wayland_client::protocol::wl_surface;
+
+/// The active shell role for the surface.
+pub enum SurfaceKind {
+    Layer(LayerSurface),
+    Xdg {
+        #[allow(dead_code)]
+        window: Window,
+    },
+}
 
 /// Tracks the active layer surface, buffer pool, and associated sizing state.
 pub struct SurfaceState {
-    layer_surface: Option<LayerSurface>,
+    kind: Option<SurfaceKind>,
+    wl_surface: Option<wl_surface::WlSurface>,
     pool: Option<SlotPool>,
+    backdrop: Option<cairo::ImageSurface>,
     width: u32,
     height: u32,
     scale: i32,
@@ -26,8 +38,10 @@ impl SurfaceState {
     /// Creates a new, unconfigured surface state.
     pub fn new() -> Self {
         Self {
-            layer_surface: None,
+            kind: None,
+            wl_surface: None,
             pool: None,
+            backdrop: None,
             width: 0,
             height: 0,
             scale: 1,
@@ -38,17 +52,43 @@ impl SurfaceState {
 
     /// Assigns the layer surface produced during startup.
     pub fn set_layer_surface(&mut self, surface: LayerSurface) {
-        self.layer_surface = Some(surface);
+        self.wl_surface = Some(surface.wl_surface().clone());
+        self.kind = Some(SurfaceKind::Layer(surface));
     }
 
-    /// Returns the current layer surface, if initialized.
-    pub fn layer_surface(&self) -> Option<&LayerSurface> {
-        self.layer_surface.as_ref()
+    /// Assigns an xdg-shell window produced during startup.
+    pub fn set_xdg_window(&mut self, window: Window) {
+        self.wl_surface = Some(window.wl_surface().clone());
+        self.kind = Some(SurfaceKind::Xdg { window });
+    }
+
+    /// Returns the active wl_surface, if initialized.
+    pub fn wl_surface(&self) -> Option<&wl_surface::WlSurface> {
+        self.wl_surface.as_ref()
     }
 
     /// Returns the mutable layer surface, if initialized.
     pub fn layer_surface_mut(&mut self) -> Option<&mut LayerSurface> {
-        self.layer_surface.as_mut()
+        match &mut self.kind {
+            Some(SurfaceKind::Layer(layer)) => Some(layer),
+            _ => None,
+        }
+    }
+
+    /// Returns true if the active surface is an xdg-shell window.
+    pub fn is_xdg_window(&self) -> bool {
+        matches!(self.kind, Some(SurfaceKind::Xdg { .. }))
+    }
+
+    /// Sets the backdrop image used to simulate transparency on compositors
+    /// without layer-shell support.
+    pub fn set_backdrop(&mut self, surface: cairo::ImageSurface) {
+        self.backdrop = Some(surface);
+    }
+
+    /// Returns the current backdrop image, if any.
+    pub fn backdrop(&self) -> Option<&cairo::ImageSurface> {
+        self.backdrop.as_ref()
     }
 
     /// Updates the surface dimensions, returning `true` if the size changed.

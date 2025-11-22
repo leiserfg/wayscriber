@@ -556,7 +556,10 @@ impl Frame {
         before - stack.len()
     }
 
-    fn prune_stack_for_missing_shapes(stack: &mut Vec<UndoAction>, ids: &HashSet<ShapeId>) -> usize {
+    fn prune_stack_for_missing_shapes(
+        stack: &mut Vec<UndoAction>,
+        ids: &HashSet<ShapeId>,
+    ) -> usize {
         if stack.is_empty() {
             return 0;
         }

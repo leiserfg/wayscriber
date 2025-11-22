@@ -1,0 +1,48 @@
+// Handles xdg-shell window configure/close events for the fallback path when
+// layer-shell is unavailable (e.g., GNOME).
+use log::{debug, info};
+use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
+use wayland_client::{Connection, QueueHandle};
+
+use super::super::state::WaylandState;
+
+impl WindowHandler for WaylandState {
+    fn request_close(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _window: &Window) {
+        info!("xdg window close requested by compositor");
+        self.input_state.should_exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _window: &Window,
+        configure: WindowConfigure,
+        _serial: u32,
+    ) {
+        let width = configure
+            .new_size
+            .0
+            .map(|w| w.get())
+            .unwrap_or_else(|| self.surface.width().max(1));
+        let height = configure
+            .new_size
+            .1
+            .map(|h| h.get())
+            .unwrap_or_else(|| self.surface.height().max(1));
+
+        if self.surface.update_dimensions(width, height) {
+            info!("xdg window configured: {}x{}", width, height);
+        } else {
+            debug!(
+                "xdg window configure acknowledged without size change ({}x{})",
+                width, height
+            );
+        }
+
+        self.surface.set_configured(true);
+        self.input_state
+            .update_screen_dimensions(self.surface.width(), self.surface.height());
+        self.input_state.needs_redraw = true;
+    }
+}

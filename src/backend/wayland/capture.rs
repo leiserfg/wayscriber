@@ -56,14 +56,20 @@ impl CaptureState {
         }
 
         info!("Hiding overlay for screenshot capture");
+        let mut hidden = false;
         if let Some(layer_surface) = surface.layer_surface_mut() {
             layer_surface.set_size(0, 0);
             let wl_surface = layer_surface.wl_surface();
             wl_surface.commit();
+            hidden = true;
+        } else if surface.is_xdg_window() {
+            warn!(
+                "Capture hide is not supported on xdg-shell fallback; screenshot may include overlay"
+            );
         }
 
-        self.overlay_hidden = true;
-        true
+        self.overlay_hidden = hidden;
+        hidden
     }
 
     /// Restores the overlay after capture.
@@ -83,6 +89,8 @@ impl CaptureState {
             layer_surface.set_size(width, height);
             let wl_surface = layer_surface.wl_surface();
             wl_surface.commit();
+        } else if surface.is_xdg_window() {
+            warn!("Restore overlay skipped (xdg-shell fallback does not hide overlay)");
         }
 
         self.overlay_hidden = false;

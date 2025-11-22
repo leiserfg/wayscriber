@@ -15,6 +15,7 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell},
+        xdg::{XdgShell, window::WindowDecorations},
     },
     shm::Shm,
 };
@@ -22,6 +23,7 @@ use smithay_client_toolkit::{
 use std::thread;
 use std::{
     env,
+    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -32,7 +34,7 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 
 use super::state::WaylandState;
 use crate::{
-    capture::{CaptureManager, CaptureOutcome},
+    capture::{capture_image, CaptureManager, CaptureOutcome, types::CaptureType},
     config::{Config, ConfigSource},
     input::{BoardMode, ClickHighlightSettings, InputState},
     legacy, notification, session,
@@ -89,9 +91,33 @@ impl WaylandBackend {
             CompositorState::bind(&globals, &qh).context("wl_compositor not available")?;
         debug!("Bound compositor");
 
-        let layer_shell =
-            LayerShell::bind(&globals, &qh).context("zwlr_layer_shell_v1 not available")?;
-        debug!("Bound layer shell");
+        let layer_shell = match LayerShell::bind(&globals, &qh) {
+            Ok(shell) => {
+                debug!("Bound layer shell");
+                Some(shell)
+            }
+            Err(err) => {
+                warn!("Layer shell not available: {}", err);
+                None
+            }
+        };
+
+        let xdg_shell = match XdgShell::bind(&globals, &qh) {
+            Ok(shell) => {
+                debug!("Bound xdg-shell");
+                Some(shell)
+            }
+            Err(err) => {
+                warn!("xdg-shell not available: {}", err);
+                None
+            }
+        };
+
+        if layer_shell.is_none() && xdg_shell.is_none() {
+            return Err(anyhow::anyhow!(
+                "Wayland compositor does not expose layer-shell or xdg-shell protocols"
+            ));
+        }
 
         let shm = Shm::bind(&globals, &qh).context("wl_shm not available")?;
         debug!("Bound shared memory");
@@ -104,7 +130,8 @@ impl WaylandBackend {
 
         let registry_state = RegistryState::new(&globals);
 
-        let screencopy_manager = match globals.bind::<ZwlrScreencopyManagerV1, _, _>(&qh, 1..=3, ()) {
+        let screencopy_manager = match globals.bind::<ZwlrScreencopyManagerV1, _, _>(&qh, 1..=3, ())
+        {
             Ok(manager) => {
                 debug!("Bound zwlr_screencopy_manager_v1");
                 Some(manager)
@@ -232,11 +259,64 @@ impl WaylandBackend {
         // Clone runtime handle for state
         let tokio_handle = self.tokio_runtime.handle().clone();
 
+        // Detect whether we need to simulate transparency (xdg-shell fallback)
+        let simulate_transparency = layer_shell.is_none();
+
+        // Capture a pre-overlay desktop snapshot for GNOME/xdg fallback so the
+        // overlay can paint the real desktop behind drawings.
+        let fallback_backdrop = if simulate_transparency {
+            info!("Capturing desktop snapshot for xdg-shell fallback");
+            match self
+                .tokio_runtime
+                .block_on(capture_image(CaptureType::FullScreen))
+            {
+                Ok(bytes) => {
+                    let mut cursor = Cursor::new(bytes);
+                    match cairo::ImageSurface::create_from_png(&mut cursor) {
+                        Ok(surface) => Some(surface),
+                        Err(err) => {
+                            warn!(
+                                "Failed to decode snapshot for fallback transparency: {}",
+                                err
+                            );
+                            None
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        "Failed to capture desktop snapshot for fallback transparency: {}",
+                        err
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // Decide fullscreen for xdg fallback (guard GNOME unless force)
+        let mut xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
+            .ok()
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(config.ui.xdg_fullscreen);
+        let desktop_env = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let force_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN_FORCE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if xdg_fullscreen && desktop_env.to_uppercase().contains("GNOME") && !force_fullscreen {
+            warn!(
+                "GNOME fullscreen xdg fallback is opaque; falling back to maximized. Set WAYSCRIBER_XDG_FULLSCREEN_FORCE=1 to force fullscreen anyway."
+            );
+            xdg_fullscreen = false;
+        }
+
         // Create application state
         let mut state = WaylandState::new(
             registry_state,
             compositor_state,
             layer_shell,
+            xdg_shell,
             shm,
             output_state,
             seat_state,
@@ -245,8 +325,19 @@ impl WaylandBackend {
             capture_manager,
             session_options,
             tokio_handle,
-            self.freeze_on_start,
-            screencopy_manager,
+            // Freeze plumbing: disable when using xdg fallback
+            if simulate_transparency {
+                false
+            } else {
+                self.freeze_on_start
+            },
+            if simulate_transparency {
+                None
+            } else {
+                screencopy_manager
+            },
+            simulate_transparency,
+            fallback_backdrop,
         );
 
         // Gracefully exit the overlay when external signals request termination
@@ -277,34 +368,50 @@ impl WaylandBackend {
         #[cfg(not(unix))]
         let exit_flag: Option<Arc<AtomicBool>> = None;
 
-        // Create layer shell surface
-        info!("Creating layer shell surface");
+        // Create surface using layer-shell when available, otherwise fall back to xdg-shell
         let wl_surface = state.compositor_state.create_surface(&qh);
-        let layer_surface = state.layer_shell.create_layer_surface(
-            &qh,
-            wl_surface,
-            Layer::Overlay,
-            Some("wayscriber"),
-            None, // Default output
-        );
+        if let Some(layer_shell) = state.layer_shell.as_ref() {
+            info!("Creating layer shell surface");
+            let layer_surface = layer_shell.create_layer_surface(
+                &qh,
+                wl_surface,
+                Layer::Overlay,
+                Some("wayscriber"),
+                None, // Default output
+            );
 
-        // Configure the layer surface for fullscreen overlay
-        layer_surface.set_anchor(Anchor::all());
-        // NOTE: Using Exclusive keyboard interactivity for complete input capture
-        // If clipboard operations are interrupted during overlay toggle, consider switching
-        // to KeyboardInteractivity::OnDemand which cooperates better with other applications
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer_surface.set_size(0, 0); // Use full screen size
-        layer_surface.set_exclusive_zone(-1);
+            // Configure the layer surface for fullscreen overlay
+            layer_surface.set_anchor(Anchor::all());
+            layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer_surface.set_size(0, 0); // Use full screen size
+            layer_surface.set_exclusive_zone(-1);
 
-        // Commit the surface
-        layer_surface.commit();
+            // Commit the surface
+            layer_surface.commit();
 
-        state.surface.set_layer_surface(layer_surface);
-        info!("Layer shell surface created");
+            state.surface.set_layer_surface(layer_surface);
+            info!("Layer shell surface created");
+        } else if let Some(xdg_shell) = state.xdg_shell.as_ref() {
+            info!("Layer shell missing; creating xdg-shell window");
+            let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
+            window.set_title("wayscriber overlay");
+            window.set_app_id("com.devmobasa.wayscriber");
+            if xdg_fullscreen {
+                window.set_fullscreen(None);
+            } else {
+                window.set_maximized();
+            }
+            window.commit();
+            state.surface.set_xdg_window(window);
+            info!("xdg-shell window created");
+        } else {
+            return Err(anyhow::anyhow!(
+                "No supported Wayland shell protocol available"
+            ));
+        }
 
-        // Freeze on start if requested
-        if self.freeze_on_start {
+        // Freeze on start if requested (layer-shell only)
+        if self.freeze_on_start && state.layer_shell.is_some() {
             info!("Freeze-on-start enabled, requesting frozen capture");
             state.input_state.request_frozen_toggle();
         }
@@ -348,32 +455,6 @@ impl WaylandBackend {
                     warn!("Event queue error: {}", e);
                     loop_error = Some(anyhow::anyhow!("Wayland event queue error: {}", e));
                     break;
-                }
-            }
-
-            if state.input_state.take_pending_frozen_toggle() {
-                if state.frozen.is_in_progress() {
-                    warn!("Frozen capture already in progress; ignoring toggle");
-                } else if state.input_state.frozen_active() {
-                    state.frozen.unfreeze(&mut state.input_state);
-                } else {
-                    let use_fallback = !state.frozen.manager_available();
-                    if use_fallback {
-                        warn!("Frozen mode: screencopy unavailable, using portal fallback");
-                    } else {
-                        log::info!("Frozen mode: using screencopy fast path");
-                    }
-                    if let Err(err) = state.frozen.start_capture(
-                        &state.shm,
-                        &mut state.surface,
-                        &qh,
-                        use_fallback,
-                        &mut state.input_state,
-                        &state.tokio_handle,
-                    ) {
-                        warn!("Frozen capture failed to start: {}", err);
-                        state.frozen.cancel(&mut state.surface, &mut state.input_state);
-                    }
                 }
             }
 

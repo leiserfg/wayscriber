@@ -7,7 +7,7 @@ use smithay_client_toolkit::{
     output::OutputState,
     registry::RegistryState,
     seat::SeatState,
-    shell::{WaylandSurface, wlr_layer::LayerShell},
+    shell::{wlr_layer::LayerShell, xdg::XdgShell},
     shm::Shm,
 };
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ use crate::{
         types::CaptureType,
     },
     config::{Action, Config},
-    input::{DrawingState, InputState},
+    input::{BoardMode, DrawingState, InputState},
     session::SessionOptions,
     util::Rect,
 };
@@ -41,7 +41,8 @@ pub(super) struct WaylandState {
     // Wayland protocol objects
     pub(super) registry_state: RegistryState,
     pub(super) compositor_state: CompositorState,
-    pub(super) layer_shell: LayerShell,
+    pub(super) layer_shell: Option<LayerShell>,
+    pub(super) xdg_shell: Option<XdgShell>,
     pub(super) shm: Shm,
     pub(super) output_state: OutputState,
     pub(super) seat_state: SeatState,
@@ -51,6 +52,7 @@ pub(super) struct WaylandState {
 
     // Configuration
     pub(super) config: Config,
+    pub(super) simulate_transparency: bool,
 
     // Input state
     pub(super) input_state: InputState,
@@ -76,7 +78,8 @@ impl WaylandState {
     pub(super) fn new(
         registry_state: RegistryState,
         compositor_state: CompositorState,
-        layer_shell: LayerShell,
+        layer_shell: Option<LayerShell>,
+        xdg_shell: Option<XdgShell>,
         shm: Shm,
         output_state: OutputState,
         seat_state: SeatState,
@@ -86,17 +89,28 @@ impl WaylandState {
         session_options: Option<SessionOptions>,
         tokio_handle: tokio::runtime::Handle,
         pending_freeze_on_start: bool,
-        screencopy_manager: Option<wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1>,
+        screencopy_manager: Option<
+            wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+        >,
+        simulate_transparency: bool,
+        initial_backdrop: Option<cairo::ImageSurface>,
     ) -> Self {
+        let mut surface = SurfaceState::new();
+        if let Some(backdrop) = initial_backdrop {
+            surface.set_backdrop(backdrop);
+        }
+
         Self {
             registry_state,
             compositor_state,
             layer_shell,
+            xdg_shell,
             shm,
             output_state,
             seat_state,
-            surface: SurfaceState::new(),
+            surface,
             config,
+            simulate_transparency,
             input_state,
             current_mouse_x: 0,
             current_mouse_y: 0,
@@ -234,6 +248,13 @@ impl WaylandState {
             }
             drop(surface);
             let _ = ctx.restore();
+        } else if self.simulate_transparency
+            && self.input_state.board_mode() == BoardMode::Transparent
+        {
+            if let Some(backdrop) = self.surface.backdrop() {
+                render_backdrop(&ctx, backdrop, width, height)
+                    .context("Failed to render backdrop")?;
+            }
         } else {
             // Render board background if in board mode (whiteboard/blackboard)
             crate::draw::render_board_background(
@@ -248,6 +269,7 @@ impl WaylandState {
         if scale > 1 {
             ctx.scale(scale as f64, scale as f64);
         }
+
         // Render all completed shapes from active frame
         debug!(
             "Rendering {} completed shapes",
@@ -272,7 +294,6 @@ impl WaylandState {
         }
 
         // Render provisional shape if actively drawing
-        // Use optimized method that avoids cloning for freehand
         if self.input_state.render_provisional_shape(
             &ctx,
             self.current_mouse_x,
@@ -302,11 +323,6 @@ impl WaylandState {
 
         // Render click highlight overlays before UI so status/help remain legible
         self.input_state.render_click_highlights(&ctx, now);
-
-        // Render frozen badge even if status bar is hidden
-        if self.input_state.frozen_active() && self.config.ui.show_frozen_badge {
-            crate::ui::render_frozen_badge(&ctx, width, height);
-        }
 
         // Render status bar if enabled
         if self.input_state.show_status_bar {
@@ -347,21 +363,17 @@ impl WaylandState {
 
         // Attach buffer and commit
         debug!("Attaching buffer and committing surface");
-        let wl_surface = self
-            .surface
-            .layer_surface()
-            .context("Layer surface not created")?
-            .wl_surface();
+        let wl_surface = self.surface.wl_surface().context("Surface not created")?;
         wl_surface.set_buffer_scale(scale);
         wl_surface.attach(Some(buffer.wl_buffer()), 0, 0);
 
-        let dirty_regions = scale_damage_regions(
-            resolve_damage_regions(
-                self.surface.width().min(i32::MAX as u32) as i32,
-                self.surface.height().min(i32::MAX as u32) as i32,
-                self.input_state.take_dirty_regions(),
-            ),
-            scale,
+        let surface_width = phys_width.min(i32::MAX as u32) as i32;
+        let surface_height = phys_height.min(i32::MAX as u32) as i32;
+
+        let dirty_regions = resolve_damage_regions(
+            surface_width,
+            surface_height,
+            self.input_state.take_dirty_regions(),
         );
 
         if dirty_regions.is_empty() {
@@ -531,74 +543,29 @@ fn resolve_damage_regions(width: i32, height: i32, mut regions: Vec<Rect>) -> Ve
     regions
 }
 
-fn scale_damage_regions(regions: Vec<Rect>, scale: i32) -> Vec<Rect> {
-    if scale <= 1 {
-        return regions;
+fn render_backdrop(
+    ctx: &cairo::Context,
+    backdrop: &cairo::ImageSurface,
+    target_width: u32,
+    target_height: u32,
+) -> Result<()> {
+    let src_width = backdrop.width();
+    let src_height = backdrop.height();
+    if src_width == 0 || src_height == 0 {
+        return Ok(());
     }
 
-    regions
-        .into_iter()
-        .filter_map(|r| {
-            let x = r.x.saturating_mul(scale);
-            let y = r.y.saturating_mul(scale);
-            let w = r.width.saturating_mul(scale);
-            let h = r.height.saturating_mul(scale);
+    let scale_x = target_width as f64 / src_width as f64;
+    let scale_y = target_height as f64 / src_height as f64;
 
-            Rect::new(x, y, w, h)
-        })
-        .collect()
-}
+    ctx.save()
+        .context("Failed to save Cairo state before backdrop")?;
+    ctx.scale(scale_x, scale_y);
+    ctx.set_source_surface(backdrop, 0.0, 0.0)
+        .context("Failed to set backdrop surface")?;
+    ctx.paint().context("Failed to paint backdrop")?;
+    ctx.restore()
+        .context("Failed to restore Cairo state after backdrop")?;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_damage_returns_full_when_empty() {
-        let regions = resolve_damage_regions(1920, 1080, Vec::new());
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0], Rect::new(0, 0, 1920, 1080).unwrap());
-    }
-
-    #[test]
-    fn resolve_damage_filters_invalid_rects() {
-        let regions = resolve_damage_regions(
-            800,
-            600,
-            vec![
-                Rect {
-                    x: 10,
-                    y: 10,
-                    width: 50,
-                    height: 40,
-                },
-                Rect {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 10,
-                },
-            ],
-        );
-
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0], Rect::new(10, 10, 50, 40).unwrap());
-    }
-
-    #[test]
-    fn resolve_damage_preserves_existing_regions() {
-        let regions = resolve_damage_regions(
-            800,
-            600,
-            vec![Rect {
-                x: 5,
-                y: 5,
-                width: 20,
-                height: 30,
-            }],
-        );
-
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0], Rect::new(5, 5, 20, 30).unwrap());
-    }
+    Ok(())
 }

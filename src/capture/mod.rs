@@ -19,6 +19,11 @@ mod pipeline;
 #[cfg(test)]
 mod tests;
 
+/// Capture raw image bytes for the given capture type using the configured sources.
+pub(crate) async fn capture_image(capture_type: CaptureType) -> Result<Vec<u8>, CaptureError> {
+    sources::capture_image(capture_type).await
+}
+
 pub use manager::CaptureManager;
 #[allow(unused_imports)]
 pub use types::{
