@@ -7,7 +7,7 @@ use smithay_client_toolkit::{
     output::OutputState,
     registry::RegistryState,
     seat::SeatState,
-    shell::{WaylandSurface, wlr_layer::LayerShell},
+    shell::{wlr_layer::LayerShell, xdg::XdgShell},
     shm::Shm,
 };
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ use crate::{
         types::CaptureType,
     },
     config::{Action, Config},
-    input::{DrawingState, InputState},
+    input::{BoardMode, DrawingState, InputState},
     session::SessionOptions,
     util::Rect,
 };
@@ -36,7 +36,8 @@ pub(super) struct WaylandState {
     // Wayland protocol objects
     pub(super) registry_state: RegistryState,
     pub(super) compositor_state: CompositorState,
-    pub(super) layer_shell: LayerShell,
+    pub(super) layer_shell: Option<LayerShell>,
+    pub(super) xdg_shell: Option<XdgShell>,
     pub(super) shm: Shm,
     pub(super) output_state: OutputState,
     pub(super) seat_state: SeatState,
@@ -46,6 +47,7 @@ pub(super) struct WaylandState {
 
     // Configuration
     pub(super) config: Config,
+    pub(super) simulate_transparency: bool,
 
     // Input state
     pub(super) input_state: InputState,
@@ -67,7 +69,8 @@ impl WaylandState {
     pub(super) fn new(
         registry_state: RegistryState,
         compositor_state: CompositorState,
-        layer_shell: LayerShell,
+        layer_shell: Option<LayerShell>,
+        xdg_shell: Option<XdgShell>,
         shm: Shm,
         output_state: OutputState,
         seat_state: SeatState,
@@ -76,16 +79,25 @@ impl WaylandState {
         capture_manager: CaptureManager,
         session_options: Option<SessionOptions>,
         tokio_handle: tokio::runtime::Handle,
+        simulate_transparency: bool,
+        initial_backdrop: Option<cairo::ImageSurface>,
     ) -> Self {
+        let mut surface = SurfaceState::new();
+        if let Some(backdrop) = initial_backdrop {
+            surface.set_backdrop(backdrop);
+        }
+
         Self {
             registry_state,
             compositor_state,
             layer_shell,
+            xdg_shell,
             shm,
             output_state,
             seat_state,
-            surface: SurfaceState::new(),
+            surface,
             config,
+            simulate_transparency,
             input_state,
             current_mouse_x: 0,
             current_mouse_y: 0,
@@ -180,6 +192,13 @@ impl WaylandState {
         ctx.set_operator(cairo::Operator::Clear);
         ctx.paint().context("Failed to clear background")?;
         ctx.set_operator(cairo::Operator::Over);
+
+        if self.simulate_transparency && self.input_state.board_mode() == BoardMode::Transparent {
+            if let Some(backdrop) = self.surface.backdrop() {
+                render_backdrop(&ctx, backdrop, width, height)
+                    .context("Failed to render backdrop")?;
+            }
+        }
 
         // Render board background if in board mode (whiteboard/blackboard)
         crate::draw::render_board_background(
@@ -280,11 +299,7 @@ impl WaylandState {
 
         // Attach buffer and commit
         debug!("Attaching buffer and committing surface");
-        let wl_surface = self
-            .surface
-            .layer_surface()
-            .context("Layer surface not created")?
-            .wl_surface();
+        let wl_surface = self.surface.wl_surface().context("Surface not created")?;
         wl_surface.attach(Some(buffer.wl_buffer()), 0, 0);
 
         let surface_width = width.min(i32::MAX as u32) as i32;
@@ -461,6 +476,33 @@ fn resolve_damage_regions(width: i32, height: i32, mut regions: Vec<Rect>) -> Ve
     }
 
     regions
+}
+
+fn render_backdrop(
+    ctx: &cairo::Context,
+    backdrop: &cairo::ImageSurface,
+    target_width: u32,
+    target_height: u32,
+) -> Result<()> {
+    let src_width = backdrop.width();
+    let src_height = backdrop.height();
+    if src_width == 0 || src_height == 0 {
+        return Ok(());
+    }
+
+    let scale_x = target_width as f64 / src_width as f64;
+    let scale_y = target_height as f64 / src_height as f64;
+
+    ctx.save()
+        .context("Failed to save Cairo state before backdrop")?;
+    ctx.scale(scale_x, scale_y);
+    ctx.set_source_surface(backdrop, 0.0, 0.0)
+        .context("Failed to set backdrop surface")?;
+    ctx.paint().context("Failed to paint backdrop")?;
+    ctx.restore()
+        .context("Failed to restore Cairo state after backdrop")?;
+
+    Ok(())
 }
 
 #[cfg(test)]

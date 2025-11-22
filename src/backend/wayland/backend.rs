@@ -15,6 +15,7 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell},
+        xdg::{XdgShell, window::WindowDecorations},
     },
     shm::Shm,
 };
@@ -22,6 +23,7 @@ use smithay_client_toolkit::{
 use std::thread;
 use std::{
     env,
+    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -31,7 +33,7 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 use super::state::WaylandState;
 use crate::{
-    capture::{CaptureManager, CaptureOutcome},
+    capture::{capture_image, CaptureManager, CaptureOutcome, types::CaptureType},
     config::{Config, ConfigSource},
     input::{BoardMode, ClickHighlightSettings, InputState},
     legacy, notification, session,
@@ -86,9 +88,33 @@ impl WaylandBackend {
             CompositorState::bind(&globals, &qh).context("wl_compositor not available")?;
         debug!("Bound compositor");
 
-        let layer_shell =
-            LayerShell::bind(&globals, &qh).context("zwlr_layer_shell_v1 not available")?;
-        debug!("Bound layer shell");
+        let layer_shell = match LayerShell::bind(&globals, &qh) {
+            Ok(shell) => {
+                debug!("Bound layer shell");
+                Some(shell)
+            }
+            Err(err) => {
+                warn!("Layer shell not available: {}", err);
+                None
+            }
+        };
+
+        let xdg_shell = match XdgShell::bind(&globals, &qh) {
+            Ok(shell) => {
+                debug!("Bound xdg-shell");
+                Some(shell)
+            }
+            Err(err) => {
+                warn!("xdg-shell not available: {}", err);
+                None
+            }
+        };
+
+        if layer_shell.is_none() && xdg_shell.is_none() {
+            return Err(anyhow::anyhow!(
+                "Wayland compositor does not expose layer-shell or xdg-shell protocols"
+            ));
+        }
 
         let shm = Shm::bind(&globals, &qh).context("wl_shm not available")?;
         debug!("Bound shared memory");
@@ -218,11 +244,48 @@ impl WaylandBackend {
         // Clone runtime handle for state
         let tokio_handle = self.tokio_runtime.handle().clone();
 
+        // Detect whether we need to simulate transparency (xdg-shell fallback)
+        let simulate_transparency = layer_shell.is_none();
+
+        // Capture a pre-overlay desktop snapshot for GNOME/xdg fallback so the
+        // overlay can paint the real desktop behind drawings.
+        let fallback_backdrop = if simulate_transparency {
+            info!("Capturing desktop snapshot for xdg-shell fallback");
+            match self
+                .tokio_runtime
+                .block_on(capture_image(CaptureType::FullScreen))
+            {
+                Ok(bytes) => {
+                    let mut cursor = Cursor::new(bytes);
+                    match cairo::ImageSurface::create_from_png(&mut cursor) {
+                        Ok(surface) => Some(surface),
+                        Err(err) => {
+                            warn!(
+                                "Failed to decode snapshot for fallback transparency: {}",
+                                err
+                            );
+                            None
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        "Failed to capture desktop snapshot for fallback transparency: {}",
+                        err
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         // Create application state
         let mut state = WaylandState::new(
             registry_state,
             compositor_state,
             layer_shell,
+            xdg_shell,
             shm,
             output_state,
             seat_state,
@@ -231,6 +294,8 @@ impl WaylandBackend {
             capture_manager,
             session_options,
             tokio_handle,
+            simulate_transparency,
+            fallback_backdrop,
         );
 
         // Gracefully exit the overlay when external signals request termination
@@ -261,31 +326,46 @@ impl WaylandBackend {
         #[cfg(not(unix))]
         let exit_flag: Option<Arc<AtomicBool>> = None;
 
-        // Create layer shell surface
-        info!("Creating layer shell surface");
+        // Create surface using layer-shell when available, otherwise fall back to xdg-shell
         let wl_surface = state.compositor_state.create_surface(&qh);
-        let layer_surface = state.layer_shell.create_layer_surface(
-            &qh,
-            wl_surface,
-            Layer::Overlay,
-            Some("wayscriber"),
-            None, // Default output
-        );
+        if let Some(layer_shell) = state.layer_shell.as_ref() {
+            info!("Creating layer shell surface");
+            let layer_surface = layer_shell.create_layer_surface(
+                &qh,
+                wl_surface,
+                Layer::Overlay,
+                Some("wayscriber"),
+                None, // Default output
+            );
 
-        // Configure the layer surface for fullscreen overlay
-        layer_surface.set_anchor(Anchor::all());
-        // NOTE: Using Exclusive keyboard interactivity for complete input capture
-        // If clipboard operations are interrupted during overlay toggle, consider switching
-        // to KeyboardInteractivity::OnDemand which cooperates better with other applications
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer_surface.set_size(0, 0); // Use full screen size
-        layer_surface.set_exclusive_zone(-1);
+            // Configure the layer surface for fullscreen overlay
+            layer_surface.set_anchor(Anchor::all());
+            // NOTE: Using Exclusive keyboard interactivity for complete input capture
+            // If clipboard operations are interrupted during overlay toggle, consider switching
+            // to KeyboardInteractivity::OnDemand which cooperates better with other applications
+            layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer_surface.set_size(0, 0); // Use full screen size
+            layer_surface.set_exclusive_zone(-1);
 
-        // Commit the surface
-        layer_surface.commit();
+            // Commit the surface
+            layer_surface.commit();
 
-        state.surface.set_layer_surface(layer_surface);
-        info!("Layer shell surface created");
+            state.surface.set_layer_surface(layer_surface);
+            info!("Layer shell surface created");
+        } else if let Some(xdg_shell) = state.xdg_shell.as_ref() {
+            info!("Layer shell missing; creating fullscreen xdg-shell window");
+            let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
+            window.set_title("wayscriber overlay");
+            window.set_app_id("com.devmobasa.wayscriber");
+            window.set_fullscreen(None);
+            window.commit();
+            state.surface.set_xdg_window(window);
+            info!("xdg-shell window created");
+        } else {
+            return Err(anyhow::anyhow!(
+                "No supported Wayland shell protocol available"
+            ));
+        }
 
         // Track consecutive render failures for error recovery
         let mut consecutive_render_failures = 0u32;

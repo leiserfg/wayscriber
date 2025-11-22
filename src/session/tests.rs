@@ -337,9 +337,11 @@ fn modify_delete_cycle_survives_restore() {
     );
 
     // Delete it (pushes a Delete with embedded shape data).
-    let delete_action = frame.remove_shape_by_id(id).map(|(idx, shape)| UndoAction::Delete {
-        shapes: vec![(idx, shape)],
-    });
+    let delete_action = frame
+        .remove_shape_by_id(id)
+        .map(|(idx, shape)| UndoAction::Delete {
+            shapes: vec![(idx, shape)],
+        });
     frame.push_undo_action(delete_action.unwrap(), input.undo_stack_limit);
 
     assert!(frame.shapes.is_empty());
