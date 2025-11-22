@@ -149,13 +149,15 @@ pub struct UiConfig {
     #[serde(default)]
     pub help_overlay_style: HelpOverlayStyle,
 
-    /// Request fullscreen for the xdg fallback overlay (GNOME). Defaults to false.
-    #[serde(default = "default_xdg_fullscreen")]
-    pub xdg_fullscreen: bool,
     /// Preferred output name for the xdg-shell fallback overlay (GNOME).
     /// Falls back to last entered output or first available.
     #[serde(default)]
     pub preferred_output: Option<String>,
+
+    /// Use fullscreen for the xdg-shell fallback (GNOME). Disable if fullscreen
+    /// produces an opaque background; maximized is used when false.
+    #[serde(default = "default_xdg_fullscreen")]
+    pub xdg_fullscreen: bool,
 
     /// Click highlight visual indicator settings
     #[serde(default)]
@@ -176,7 +178,6 @@ impl Default for UiConfig {
             help_overlay_style: HelpOverlayStyle::default(),
             xdg_fullscreen: default_xdg_fullscreen(),
             preferred_output: None,
-            xdg_fullscreen: default_xdg_fullscreen(),
             click_highlight: ClickHighlightConfig::default(),
             context_menu: ContextMenuUiConfig::default(),
         }

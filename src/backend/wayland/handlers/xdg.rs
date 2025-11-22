@@ -54,12 +54,17 @@ impl WindowHandler for WaylandState {
             .map(|h| h.get())
             .unwrap_or(fallback_dimensions.1);
 
-        if !configure.is_fullscreen() {
+        if self.xdg_fullscreen {
             if let Some(output) = self.preferred_fullscreen_output() {
+                // Reassert fullscreen on the preferred output every configure in case
+                // the compositor picked a different monitor initially.
                 window.set_fullscreen(Some(&output));
-            } else {
+            } else if !configure.is_fullscreen() {
                 window.set_fullscreen(None);
             }
+        } else {
+            // Keep the window maximized; some compositors may unmaximize on mode switches.
+            window.set_maximized();
         }
 
         if self.surface.update_dimensions(width, height) {

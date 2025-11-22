@@ -210,6 +210,10 @@ impl WaylandBackend {
                 output
             );
         }
+        let xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
+            .ok()
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(config.ui.xdg_fullscreen);
 
         // Create font descriptor from config
         let font_descriptor = crate::draw::FontDescriptor::new(
@@ -330,6 +334,7 @@ impl WaylandBackend {
             simulate_transparency,
             fallback_backdrop,
             preferred_output_identity,
+            xdg_fullscreen,
         );
 
         // Gracefully exit the overlay when external signals request termination
@@ -388,19 +393,17 @@ impl WaylandBackend {
             let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
             window.set_title("wayscriber overlay");
             window.set_app_id("com.devmobasa.wayscriber");
-<<<<<<< HEAD
             if xdg_fullscreen {
-                window.set_fullscreen(None);
+                if let Some(output) = state.preferred_fullscreen_output() {
+                    info!("Requesting fullscreen on preferred output");
+                    window.set_fullscreen(Some(&output));
+                } else {
+                    info!("Preferred output unknown; requesting compositor-chosen fullscreen");
+                    window.set_fullscreen(None);
+                }
             } else {
                 window.set_maximized();
-=======
-            if let Some(output) = state.preferred_fullscreen_output() {
-                info!("Requesting fullscreen on preferred output");
-                window.set_fullscreen(Some(&output));
-            } else {
-                info!("Preferred output unknown; requesting compositor-chosen fullscreen");
-                window.set_fullscreen(None);
->>>>>>> 40149dc (Improve xdg fallback: fullscreen with activation and focus safety)
+            }
             }
             window.commit();
             state.surface.set_xdg_window(window);
