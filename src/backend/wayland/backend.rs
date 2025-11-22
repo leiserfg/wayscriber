@@ -210,10 +210,15 @@ impl WaylandBackend {
                 output
             );
         }
-        let xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
+        let mut xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
             .ok()
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(config.ui.xdg_fullscreen);
+        let desktop_env = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if xdg_fullscreen && desktop_env.to_uppercase().contains("GNOME") {
+            warn!("GNOME fullscreen xdg fallback is opaque; falling back to maximized. Set WAYSCRIBER_XDG_FULLSCREEN=1 only if your compositor supports transparent fullscreen xdg windows.");
+            xdg_fullscreen = false;
+        }
 
         // Create font descriptor from config
         let font_descriptor = crate::draw::FontDescriptor::new(
