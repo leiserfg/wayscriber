@@ -20,16 +20,39 @@ impl WindowHandler for WaylandState {
         configure: WindowConfigure,
         _serial: u32,
     ) {
+        let fallback_dimensions = self
+            .output_state
+            .outputs()
+            .next()
+            .and_then(|output| self.output_state.info(&output))
+            .and_then(|info| {
+                if let Some((w, h)) = info.logical_size {
+                    Some((w.max(1) as u32, h.max(1) as u32))
+                } else {
+                    info.modes
+                        .iter()
+                        .find(|mode| mode.current || mode.preferred)
+                        .or_else(|| info.modes.first())
+                        .map(|mode| {
+                            (
+                                mode.dimensions.0.max(1) as u32,
+                                mode.dimensions.1.max(1) as u32,
+                            )
+                        })
+                }
+            })
+            .unwrap_or_else(|| (self.surface.width().max(1), self.surface.height().max(1)));
+
         let width = configure
             .new_size
             .0
             .map(|w| w.get())
-            .unwrap_or_else(|| self.surface.width().max(1));
+            .unwrap_or(fallback_dimensions.0);
         let height = configure
             .new_size
             .1
             .map(|h| h.get())
-            .unwrap_or_else(|| self.surface.height().max(1));
+            .unwrap_or(fallback_dimensions.1);
 
         if self.surface.update_dimensions(width, height) {
             info!("xdg window configured: {}x{}", width, height);

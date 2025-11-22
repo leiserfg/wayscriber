@@ -23,7 +23,6 @@ use smithay_client_toolkit::{
 use std::thread;
 use std::{
     env,
-    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -34,7 +33,7 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 
 use super::state::WaylandState;
 use crate::{
-    capture::{capture_image, CaptureManager, CaptureOutcome, types::CaptureType},
+    capture::{CaptureManager, CaptureOutcome},
     config::{Config, ConfigSource},
     input::{BoardMode, ClickHighlightSettings, InputState},
     legacy, notification, session,
@@ -259,41 +258,10 @@ impl WaylandBackend {
         // Clone runtime handle for state
         let tokio_handle = self.tokio_runtime.handle().clone();
 
-        // Detect whether we need to simulate transparency (xdg-shell fallback)
-        let simulate_transparency = layer_shell.is_none();
-
-        // Capture a pre-overlay desktop snapshot for GNOME/xdg fallback so the
-        // overlay can paint the real desktop behind drawings.
-        let fallback_backdrop = if simulate_transparency {
-            info!("Capturing desktop snapshot for xdg-shell fallback");
-            match self
-                .tokio_runtime
-                .block_on(capture_image(CaptureType::FullScreen))
-            {
-                Ok(bytes) => {
-                    let mut cursor = Cursor::new(bytes);
-                    match cairo::ImageSurface::create_from_png(&mut cursor) {
-                        Ok(surface) => Some(surface),
-                        Err(err) => {
-                            warn!(
-                                "Failed to decode snapshot for fallback transparency: {}",
-                                err
-                            );
-                            None
-                        }
-                    }
-                }
-                Err(err) => {
-                    warn!(
-                        "Failed to capture desktop snapshot for fallback transparency: {}",
-                        err
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        // GNOME/xdg fallback now uses a live transparent window instead of
+        // painting a captured screenshot, so we never simulate transparency.
+        let simulate_transparency = false;
+        let fallback_backdrop = None;
 
         // Decide fullscreen for xdg fallback (guard GNOME unless force)
         let mut xdg_fullscreen = env::var("WAYSCRIBER_XDG_FULLSCREEN")
