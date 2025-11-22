@@ -23,7 +23,6 @@ use smithay_client_toolkit::{
 use std::thread;
 use std::{
     env,
-    io::Cursor,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -33,7 +32,7 @@ use wayland_client::{Connection, globals::registry_queue_init};
 
 use super::state::WaylandState;
 use crate::{
-    capture::{capture_image, CaptureManager, CaptureOutcome, types::CaptureType},
+    capture::{CaptureManager, CaptureOutcome},
     config::{Config, ConfigSource},
     input::{BoardMode, ClickHighlightSettings, InputState},
     legacy, notification, session,
@@ -244,41 +243,10 @@ impl WaylandBackend {
         // Clone runtime handle for state
         let tokio_handle = self.tokio_runtime.handle().clone();
 
-        // Detect whether we need to simulate transparency (xdg-shell fallback)
-        let simulate_transparency = layer_shell.is_none();
-
-        // Capture a pre-overlay desktop snapshot for GNOME/xdg fallback so the
-        // overlay can paint the real desktop behind drawings.
-        let fallback_backdrop = if simulate_transparency {
-            info!("Capturing desktop snapshot for xdg-shell fallback");
-            match self
-                .tokio_runtime
-                .block_on(capture_image(CaptureType::FullScreen))
-            {
-                Ok(bytes) => {
-                    let mut cursor = Cursor::new(bytes);
-                    match cairo::ImageSurface::create_from_png(&mut cursor) {
-                        Ok(surface) => Some(surface),
-                        Err(err) => {
-                            warn!(
-                                "Failed to decode snapshot for fallback transparency: {}",
-                                err
-                            );
-                            None
-                        }
-                    }
-                }
-                Err(err) => {
-                    warn!(
-                        "Failed to capture desktop snapshot for fallback transparency: {}",
-                        err
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        // GNOME/xdg fallback now uses a live transparent window instead of
+        // painting a captured screenshot, so we never simulate transparency.
+        let simulate_transparency = false;
+        let fallback_backdrop = None;
 
         // Create application state
         let mut state = WaylandState::new(
@@ -353,11 +321,11 @@ impl WaylandBackend {
             state.surface.set_layer_surface(layer_surface);
             info!("Layer shell surface created");
         } else if let Some(xdg_shell) = state.xdg_shell.as_ref() {
-            info!("Layer shell missing; creating fullscreen xdg-shell window");
+            info!("Layer shell missing; creating maximized xdg-shell window");
             let window = xdg_shell.create_window(wl_surface, WindowDecorations::None, &qh);
             window.set_title("wayscriber overlay");
             window.set_app_id("com.devmobasa.wayscriber");
-            window.set_fullscreen(None);
+            window.set_maximized();
             window.commit();
             state.surface.set_xdg_window(window);
             info!("xdg-shell window created");
