@@ -145,6 +145,11 @@ pub struct UiConfig {
     #[serde(default)]
     pub help_overlay_style: HelpOverlayStyle,
 
+    /// Preferred output name for the xdg-shell fallback overlay (GNOME).
+    /// Falls back to last entered output or first available.
+    #[serde(default)]
+    pub preferred_output: Option<String>,
+
     /// Click highlight visual indicator settings
     #[serde(default)]
     pub click_highlight: ClickHighlightConfig,
@@ -161,6 +166,7 @@ impl Default for UiConfig {
             status_bar_position: default_status_position(),
             status_bar_style: StatusBarStyle::default(),
             help_overlay_style: HelpOverlayStyle::default(),
+            preferred_output: None,
             click_highlight: ClickHighlightConfig::default(),
             context_menu: ContextMenuUiConfig::default(),
         }
