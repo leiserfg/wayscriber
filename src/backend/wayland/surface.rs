@@ -10,7 +10,7 @@ use smithay_client_toolkit::{
     shell::{WaylandSurface, wlr_layer::LayerSurface, xdg::window::Window},
     shm::{Shm, slot::SlotPool},
 };
-use wayland_client::protocol::wl_surface;
+use wayland_client::protocol::{wl_output, wl_surface};
 
 /// The active shell role for the surface.
 pub enum SurfaceKind {
@@ -27,6 +27,7 @@ pub struct SurfaceState {
     wl_surface: Option<wl_surface::WlSurface>,
     pool: Option<SlotPool>,
     backdrop: Option<cairo::ImageSurface>,
+    current_output: Option<wl_output::WlOutput>,
     width: u32,
     height: u32,
     scale: i32,
@@ -42,6 +43,7 @@ impl SurfaceState {
             wl_surface: None,
             pool: None,
             backdrop: None,
+            current_output: None,
             width: 0,
             height: 0,
             scale: 1,
@@ -89,6 +91,23 @@ impl SurfaceState {
     /// Returns the current backdrop image, if any.
     pub fn backdrop(&self) -> Option<&cairo::ImageSurface> {
         self.backdrop.as_ref()
+    }
+
+    /// Records the most recent output the surface entered.
+    pub fn set_current_output(&mut self, output: wl_output::WlOutput) {
+        self.current_output = Some(output);
+    }
+
+    /// Clears the current output if it matches the provided handle.
+    pub fn clear_output(&mut self, output: &wl_output::WlOutput) {
+        if self.current_output.as_ref() == Some(output) {
+            self.current_output = None;
+        }
+    }
+
+    /// Returns the last known output for this surface, if any.
+    pub fn current_output(&self) -> Option<wl_output::WlOutput> {
+        self.current_output.clone()
     }
 
     /// Updates the surface dimensions, returning `true` if the size changed.

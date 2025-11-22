@@ -1,5 +1,5 @@
 // Bridges Wayland key events into our `InputState`, including capture-action plumbing.
-use log::debug;
+use log::{debug, warn};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
@@ -24,6 +24,7 @@ impl KeyboardHandler for WaylandState {
         _keysyms: &[Keysym],
     ) {
         debug!("Keyboard focus entered");
+        self.has_keyboard_focus = true;
     }
 
     fn leave(
@@ -35,6 +36,11 @@ impl KeyboardHandler for WaylandState {
         _serial: u32,
     ) {
         debug!("Keyboard focus left");
+        self.has_keyboard_focus = false;
+        if self.surface.is_xdg_window() {
+            warn!("Keyboard focus lost in xdg fallback; exiting overlay");
+            self.input_state.should_exit = true;
+        }
     }
 
     fn press_key(

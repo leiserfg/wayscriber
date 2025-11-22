@@ -59,6 +59,7 @@ impl CompositorHandler for WaylandState {
         output: &wl_output::WlOutput,
     ) {
         debug!("Surface entered output");
+        self.surface.set_current_output(output.clone());
 
         if let Some(info) = self.output_state.info(output) {
             let scale = info.scale_factor.max(1);
@@ -148,11 +149,12 @@ impl CompositorHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _surface: &wl_surface::WlSurface,
-        _output: &wl_output::WlOutput,
+        output: &wl_output::WlOutput,
     ) {
         debug!("Surface left output");
         self.frozen.set_active_output(None, None);
         self.frozen.set_active_geometry(None);
         self.frozen.unfreeze(&mut self.input_state);
+        self.surface.clear_output(output);
     }
 }
