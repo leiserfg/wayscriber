@@ -201,9 +201,14 @@ impl WaylandBackend {
             }
         };
 
-        let preferred_output_identity = env::var("WAYSCRIBER_XDG_OUTPUT").ok();
+        let preferred_output_identity = env::var("WAYSCRIBER_XDG_OUTPUT")
+            .ok()
+            .or_else(|| config.ui.preferred_output.clone());
         if let Some(ref output) = preferred_output_identity {
-            info!("Preferring xdg fullscreen on output '{}'", output);
+            info!(
+                "Preferring xdg fullscreen on output '{}' (env or config override)",
+                output
+            );
         }
 
         // Create font descriptor from config
